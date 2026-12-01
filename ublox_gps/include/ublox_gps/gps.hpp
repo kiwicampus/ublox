@@ -437,6 +437,13 @@ class Gps final {
    */
   void setRawDataCallback(const Worker::WorkerRawCallback& callback);
 
+  /**
+   * @brief Set the callback called when the I/O stream fails for good, e.g. the
+   * receiver dropped off the USB bus. It runs on the I/O thread.
+   * @param callback receives a description of the failure
+   */
+  void setIoErrorCallback(const Worker::WorkerErrorCallback& callback);
+
  private:
   //! Types for ACK/NACK messages, WAIT is used when waiting for an ACK
   enum AckType {
@@ -495,6 +502,8 @@ class Gps final {
 
   //! Processes I/O stream data
   std::shared_ptr<Worker> worker_;
+  //! Given to every worker, see setIoErrorCallback
+  Worker::WorkerErrorCallback io_error_callback_;
   //! Whether or not the I/O port has been configured
   bool configured_;
   //! Whether or not to save Flash BBR on shutdown

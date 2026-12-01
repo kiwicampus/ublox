@@ -102,6 +102,14 @@ class FakeReceiver {
     sendRaw(encodeFrame(class_id, message_id, payload));
   }
 
+  /// Drop the connection, as a receiver unplugged from the USB bus
+  void disconnect() {
+    std::lock_guard<std::mutex> lock(write_mutex_);
+    if (conn_fd_ >= 0) {
+      ::shutdown(conn_fd_, SHUT_RDWR);
+    }
+  }
+
   /// Every frame received so far
   std::vector<Frame> frames() {
     std::lock_guard<std::mutex> lock(mutex_);

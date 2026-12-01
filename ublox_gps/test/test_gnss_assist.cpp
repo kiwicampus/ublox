@@ -113,6 +113,20 @@ TEST_F(GpsTest, SetAckAidingReportsANack) {
   EXPECT_FALSE(gps_->setAckAiding(true));
 }
 
+TEST_F(GpsTest, LostConnectionIsReportedOnceAndWritesDoNotThrow) {
+  std::atomic<int> failures{0};
+  gps_->setIoErrorCallback([&failures](const std::string&) { ++failures; });
+
+  receiver_.disconnect();
+  ASSERT_TRUE(FakeReceiver::waitFor([&] { return failures > 0; }));
+
+  // Writing to the dead stream used to throw on the I/O thread and abort
+  for (int i = 0; i < 3; ++i) {
+    gps_->setAckAiding(true);
+  }
+  EXPECT_EQ(failures, 1);
+}
+
 //
 // UbloxNode: startup against a ZED-F9P on HPG 1.32 and the topics gnss_assist uses
 //
@@ -130,7 +144,7 @@ class UbloxNodeTest : public ::testing::Test {
       spin_thread_.join();
     }
     probe_.reset();
-    node_.reset();  // its destructor shuts rclcpp down
+    node_.reset();
     if (rclcpp::ok()) {
       rclcpp::shutdown();
     }
@@ -293,4 +307,14 @@ TEST_F(UbloxNodeTest, ForwardsMgaToTheReceiver) {
     std::this_thread::sleep_for(100ms);
     return contains(receiver_.bytes(), msg.message);
   }));
+}
+
+TEST_F(UbloxNodeTest, LostReceiverRaisesUbloxIoError) {
+  startNode({});
+  std::shared_future<void> io_failure = node_->ioFailure();
+  EXPECT_EQ(io_failure.wait_for(0s), std::future_status::timeout);
+
+  receiver_.disconnect();
+  ASSERT_EQ(io_failure.wait_for(5s), std::future_status::ready);
+  EXPECT_THROW(io_failure.get(), ublox_node::UbloxIoError);
 }
