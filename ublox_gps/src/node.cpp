@@ -201,6 +201,11 @@ UbloxNode::UbloxNode(const rclcpp::NodeOptions& options) : rclcpp::Node("ublox_g
     }
 
     gps_ = std::make_shared<ublox_gps::Gps>(debug, this->get_logger());
+    gps_->setIoErrorCallback([this](const std::string& what) {
+      std::call_once(io_failure_once_, [&] {
+        io_failure_.set_exception(std::make_exception_ptr(UbloxIoError("Lost the u-blox receiver: " + what)));
+      });
+    });
 
     gnss_ = std::make_shared<Gnss>();
 
@@ -1067,7 +1072,6 @@ void UbloxNode::shutdown()
         gps_->close();
         RCLCPP_INFO(this->get_logger(), "Closed connection to %s.", device_.c_str());
     }
-    rclcpp::shutdown();
 }
 
 UbloxNode::~UbloxNode() { shutdown(); }

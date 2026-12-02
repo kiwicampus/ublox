@@ -31,7 +31,10 @@
 #define UBLOX_GPS_NODE_HPP
 
 // STL
+#include <future>
 #include <memory>
+#include <mutex>
+#include <stdexcept>
 #include <string>
 #include <vector>
 // ROS includes
@@ -80,6 +83,15 @@ namespace ublox_node {
  * The UbloxNode calls the public methods of ComponentInterface for each
  * element in the components vector.
  */
+/**
+ * @brief The connection to the receiver was lost, e.g. it dropped off the USB
+ * bus. The node can't recover from it: destroy it and build a new one.
+ */
+class UbloxIoError : public std::runtime_error {
+ public:
+  using std::runtime_error::runtime_error;
+};
+
 class UbloxNode final : public rclcpp::Node {
  public:
   //! How long to wait during I/O reset [s]
@@ -135,6 +147,12 @@ class UbloxNode final : public rclcpp::Node {
    * @brief Print an INF message to the ROS console.
    */
   void printInf(const ublox_msgs::msg::Inf &m, uint8_t id);
+
+  /**
+   * @brief Becomes ready, holding a UbloxIoError, when the connection to the
+   * receiver is lost. Never ready while the connection is up.
+   */
+  std::shared_future<void> ioFailure() const { return io_failure_future_; }
 
  private:
 
@@ -322,6 +340,11 @@ class UbloxNode final : public rclcpp::Node {
 
   rclcpp::TimerBase::SharedPtr keep_alive_;
   rclcpp::TimerBase::SharedPtr poller_;
+
+  //! Set from the I/O thread when the connection to the receiver is lost
+  std::promise<void> io_failure_;
+  std::shared_future<void> io_failure_future_{io_failure_.get_future().share()};
+  std::once_flag io_failure_once_;
 };
 
 }  // namespace ublox_node

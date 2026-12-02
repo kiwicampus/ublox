@@ -31,6 +31,7 @@
 
 #include <chrono>
 #include <functional>
+#include <string>
 
 namespace ublox_gps {
 
@@ -47,6 +48,7 @@ class Worker {  // NOLINT(hicpp-special-member-functions, cppcoreguidelines-spec
  public:
   using WorkerCallback = std::function<size_t(unsigned char*, std::size_t)>;
   using WorkerRawCallback = std::function<void(unsigned char*, std::size_t)>;
+  using WorkerErrorCallback = std::function<void(const std::string&)>;
 
   virtual ~Worker() = default;
 
@@ -61,6 +63,12 @@ class Worker {  // NOLINT(hicpp-special-member-functions, cppcoreguidelines-spec
    * @param callback the write callback which handles raw data
    */
   virtual void setRawDataCallback(const WorkerRawCallback& callback) = 0;
+
+  /**
+   * @brief Set the callback called once when the I/O stream fails for good.
+   * @param callback receives a description of the failure
+   */
+  virtual void setErrorCallback(const WorkerErrorCallback& callback) { (void)callback; }
 
   /**
    * @brief Send the data in the buffer.

@@ -34,6 +34,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -41,6 +42,7 @@
 #include <asio/error_code.hpp>
 #include <asio/io_service.hpp>
 #include <asio/placeholders.hpp>
+#include <asio/system_error.hpp>
 #include <asio/write.hpp>
 #include <asio/ip/udp.hpp>
 
@@ -87,6 +89,14 @@ class AsyncWorker final : public Worker {
   void setRawDataCallback(const WorkerRawCallback& callback) override { raw_callback_ = callback; }
 
   /**
+   * @brief Set the callback called once when the I/O stream fails for good.
+   */
+  void setErrorCallback(const WorkerErrorCallback& callback) override {
+    std::lock_guard<std::mutex> lock(error_mutex_);
+    error_callback_ = callback;
+  }
+
+  /**
    * @brief Send the data bytes via the I/O stream.
    * @param data the buffer of data bytes to send
    * @param size the size of the buffer
@@ -123,6 +133,12 @@ class AsyncWorker final : public Worker {
    */
   void doClose();
 
+  /**
+   * @brief Stop reading and report the failure through the error callback, once.
+   * @param what a description of the failure
+   */
+  void fail(const std::string& what);
+
   std::shared_ptr<StreamT> stream_; //!< The I/O stream
   std::shared_ptr<asio::io_service> io_service_; //!< The I/O service
 
@@ -140,6 +156,10 @@ class AsyncWorker final : public Worker {
                                                        //!< service
   WorkerCallback read_callback_; //!< Callback function to handle received messages
   WorkerRawCallback raw_callback_; //!< Callback function to handle raw data
+
+  std::mutex error_mutex_; //!< Lock for the error callback
+  WorkerErrorCallback error_callback_; //!< Called once when the stream fails
+  bool failed_ = false; //!< Whether the failure was already reported
 
   bool stopping_; //!< Whether or not the I/O service is closed
 
@@ -167,6 +187,11 @@ template <typename StreamT>
 AsyncWorker<StreamT>::~AsyncWorker() {
   io_service_->post(std::bind(&AsyncWorker<StreamT>::doClose, this));
   background_thread_->join();
+  // After a failure the I/O thread ends before doClose runs. Release the stream
+  // here, as members go in reverse order and the io_service would go first
+  asio::error_code error;
+  stream_->close(error);
+  stream_.reset();
   //io_service_->reset();
 }
 
@@ -196,8 +221,15 @@ void AsyncWorker<StreamT>::doWrite() {
   if (out_.size() == 0) {
     return;
   }
-  // Write all the data in the out buffer
-  asio::write(*stream_, asio::buffer(out_.data(), out_.size()));
+  // Write all the data in the out buffer. A throw here would end the I/O thread
+  // and abort the process, so report it instead
+  try {
+    asio::write(*stream_, asio::buffer(out_.data(), out_.size()));
+  } catch (const asio::system_error& e) {
+    out_.clear();
+    fail(std::string("write failed: ") + e.what());
+    return;
+  }
 
   if (debug_ >= 2) {
     // Print the data that was sent
@@ -219,8 +251,15 @@ inline void AsyncWorker<asio::ip::udp::socket>::doWrite() {
   if (out_.size() == 0) {
     return;
   }
-  // Write all the data in the out buffer
-  stream_->send(asio::buffer(out_.data(), out_.size()));
+  // Write all the data in the out buffer. A throw here would end the I/O thread
+  // and abort the process, so report it instead
+  try {
+    stream_->send(asio::buffer(out_.data(), out_.size()));
+  } catch (const asio::system_error& e) {
+    out_.clear();
+    fail(std::string("write failed: ") + e.what());
+    return;
+  }
 
   if (debug_ >= 2) {
     // Print the data that was sent
@@ -280,9 +319,18 @@ void AsyncWorker<StreamT>::readEnd(const asio::error_code& error,
                                    std::size_t bytes_transferred) {
   std::lock_guard<std::mutex> lock(read_mutex_);
   if (error) {
+    if (stopping_) {
+      // The stream was closed on purpose
+      return;
+    }
+    // e.g. End of file once the USB receiver drops off the bus. Reading again
+    // would fail the same way, so give up on this stream
     RCLCPP_ERROR(logger_, "U-Blox ASIO input buffer read error: %s, %li",
                  error.message().c_str(),
                  bytes_transferred);
+    stopping_ = true;
+    fail("read failed: " + error.message());
+    return;
   } else if (bytes_transferred > 0) {
     in_buffer_size_ += bytes_transferred;
 
@@ -315,6 +363,19 @@ void AsyncWorker<StreamT>::readEnd(const asio::error_code& error,
 
   if (!stopping_) {
     io_service_->post(std::bind(&AsyncWorker<StreamT>::doRead, this));
+  }
+}
+
+template <typename StreamT>
+void AsyncWorker<StreamT>::fail(const std::string& what) {
+  std::lock_guard<std::mutex> lock(error_mutex_);
+  if (failed_) {
+    return;
+  }
+  failed_ = true;
+  RCLCPP_ERROR(logger_, "U-Blox I/O stream failed: %s", what.c_str());
+  if (error_callback_) {
+    error_callback_(what);
   }
 }
 

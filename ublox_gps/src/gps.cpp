@@ -66,6 +66,7 @@ void Gps::setWorker(const std::shared_ptr<Worker>& worker) {
   worker_->setCallback(std::bind(&CallbackHandlers::readCallback,
                                  &callbacks_, std::placeholders::_1,
                                  std::placeholders::_2));
+  worker_->setErrorCallback(io_error_callback_);
   configured_ = static_cast<bool>(worker);
 }
 
@@ -636,6 +637,13 @@ void Gps::setRawDataCallback(const Worker::WorkerRawCallback& callback) {
     return;
   }
   worker_->setRawDataCallback(callback);
+}
+
+void Gps::setIoErrorCallback(const Worker::WorkerErrorCallback& callback) {
+  io_error_callback_ = callback;
+  if (worker_) {
+    worker_->setErrorCallback(callback);
+  }
 }
 
 bool Gps::setUTCtime() {
