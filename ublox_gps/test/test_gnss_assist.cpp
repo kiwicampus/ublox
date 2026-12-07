@@ -13,6 +13,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <rtcm_msgs/msg/message.hpp>
+#include <sensor_msgs/msg/nav_sat_fix.hpp>
 
 #include <ublox_gps/gps.hpp>
 #include <ublox_gps/node.hpp>
@@ -293,4 +294,85 @@ TEST_F(UbloxNodeTest, ForwardsMgaToTheReceiver) {
     std::this_thread::sleep_for(100ms);
     return contains(receiver_.bytes(), msg.message);
   }));
+}
+
+// --- Shadow covariance gate: /fix_gated next to an untouched /fix ---------------
+
+namespace {
+
+// NAV-PVT of a 3D fix in RTK FLOAT (flags 0x43) with the optimistic accuracy the
+// F9P reports in that state
+std::vector<uint8_t> floatNavPvt() {
+  ublox_msgs::msg::NavPVT m;
+  m.fix_type = ublox_msgs::msg::NavPVT::FIX_TYPE_3D;
+  m.flags = 0x43;
+  m.h_acc = 19;  // mm
+  m.v_acc = 17;  // mm
+  m.num_sv = 16;
+  m.lat = 408593000;
+  m.lon = -738825000;
+  std::vector<uint8_t> out(ublox::UbloxSerializer<ublox_msgs::msg::NavPVT>::serializedLength(m));
+  ublox::UbloxSerializer<ublox_msgs::msg::NavPVT>::write(out.data(), out.size(), m);
+  return out;
+}
+
+}  // namespace
+
+TEST_F(UbloxNodeTest, CovarianceGateIsOffByDefault) {
+  startNode({});
+
+  std::atomic<bool> got_fix{false};
+  sensor_msgs::msg::NavSatFix fix;
+  auto fix_sub = probe_->create_subscription<sensor_msgs::msg::NavSatFix>(
+      "/fix", 10, [&](const sensor_msgs::msg::NavSatFix& m) {
+        fix = m;
+        got_fix = true;
+      });
+
+  ASSERT_TRUE(FakeReceiver::waitFor([&] {
+    receiver_.send(0x01, 0x07, floatNavPvt());
+    std::this_thread::sleep_for(100ms);
+    return got_fix.load();
+  }));
+
+  EXPECT_EQ(probe_->count_publishers("/fix_gated"), 0u);
+  EXPECT_NEAR(fix.position_covariance[0], 0.019 * 0.019, 1e-12);
+}
+
+TEST_F(UbloxNodeTest, CovarianceGatePublishesFixGatedAndLeavesFixUntouched) {
+  startNode({rclcpp::Parameter("covariance_gate.enable", true)});
+
+  std::atomic<bool> got_fix{false};
+  std::atomic<bool> got_gated{false};
+  sensor_msgs::msg::NavSatFix fix;
+  sensor_msgs::msg::NavSatFix gated;
+  auto fix_sub = probe_->create_subscription<sensor_msgs::msg::NavSatFix>(
+      "/fix", 10, [&](const sensor_msgs::msg::NavSatFix& m) {
+        fix = m;
+        got_fix = true;
+      });
+  auto gated_sub = probe_->create_subscription<sensor_msgs::msg::NavSatFix>(
+      "/fix_gated", 10, [&](const sensor_msgs::msg::NavSatFix& m) {
+        gated = m;
+        got_gated = true;
+      });
+
+  ASSERT_TRUE(FakeReceiver::waitFor([&] {
+    receiver_.send(0x01, 0x07, floatNavPvt());
+    std::this_thread::sleep_for(100ms);
+    return got_fix && got_gated;
+  }));
+
+  // /fix keeps the receiver covariance, as with the gate off
+  EXPECT_NEAR(fix.position_covariance[0], 0.019 * 0.019, 1e-12);
+  EXPECT_NEAR(fix.position_covariance[8], 0.017 * 0.017, 1e-12);
+  EXPECT_EQ(fix.position_covariance_type, sensor_msgs::msg::NavSatFix::COVARIANCE_TYPE_DIAGONAL_KNOWN);
+  // /fix_gated is the same fix with the FLOAT floor
+  EXPECT_DOUBLE_EQ(gated.position_covariance[0], 0.5 * 0.5);
+  EXPECT_DOUBLE_EQ(gated.position_covariance[4], 0.5 * 0.5);
+  EXPECT_DOUBLE_EQ(gated.position_covariance[8], 1.0 * 1.0);
+  EXPECT_EQ(gated.latitude, fix.latitude);
+  EXPECT_EQ(gated.longitude, fix.longitude);
+  EXPECT_EQ(gated.status.status, fix.status.status);
+  EXPECT_EQ(gated.header.stamp, fix.header.stamp);
 }

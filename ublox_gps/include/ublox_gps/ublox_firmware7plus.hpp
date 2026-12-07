@@ -2,6 +2,7 @@
 #define UBLOX_GPS_UBLOX_FIRMWARE7PLUS_HPP
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include <diagnostic_msgs/msg/diagnostic_status.hpp>
@@ -12,6 +13,7 @@
 
 #include <ublox_msgs/msg/nav_pvt.hpp>
 
+#include <ublox_gps/carrier_covariance_gate.hpp>
 #include <ublox_gps/fix_diagnostic.hpp>
 #include <ublox_gps/gnss.hpp>
 #include <ublox_gps/ublox_firmware.hpp>
@@ -53,6 +55,24 @@ class UbloxFirmware7Plus : public UbloxFirmware {
     {
       RCLCPP_INFO(node_->get_logger(), "Invalid covariance type: %i, using default type", covariance_type_);
       covariance_type_ = 0;
+    }
+    // Shadow covariance gate (see CarrierCovarianceGate): when enabled, also
+    // publish /fix_gated, a copy of /fix whose covariance is floored by the RTK
+    // carrier solution. /fix itself is never modified. When disabled nothing
+    // is built and the floors are not even declared.
+    if (node_->declare_parameter("covariance_gate.enable", false)) {
+      CarrierCovarianceGate::Floors f;
+      f.fixed_h = node_->declare_parameter("covariance_gate.sigma_floor_h.fixed", f.fixed_h);
+      f.float_h = node_->declare_parameter("covariance_gate.sigma_floor_h.float", f.float_h);
+      f.none_h = node_->declare_parameter("covariance_gate.sigma_floor_h.none", f.none_h);
+      f.vertical_multiplier =
+          node_->declare_parameter("covariance_gate.vertical_multiplier", f.vertical_multiplier);
+      covariance_gate_.emplace(f);
+      gated_fix_pub_ = node_->create_publisher<sensor_msgs::msg::NavSatFix>("/fix_gated", 1);
+      RCLCPP_INFO(node_->get_logger(),
+                  "Covariance gate enabled on /fix_gated (/fix unchanged): sigma_h floor "
+                  "fixed=%.3f float=%.3f none=%.3f m, vertical x%.1f",
+                  f.fixed_h, f.float_h, f.none_h, f.vertical_multiplier);
     }
 
     fix_pub_ =
@@ -134,7 +154,7 @@ class UbloxFirmware7Plus : public UbloxFirmware {
       fix.position_covariance_type =
         sensor_msgs::msg::NavSatFix::COVARIANCE_TYPE_APPROXIMATED;
       break;
-    
+
     default:
       fix.position_covariance[0] = var_h;
       fix.position_covariance[4] = var_h;
@@ -145,6 +165,9 @@ class UbloxFirmware7Plus : public UbloxFirmware {
     }
 
     fix_pub_->publish(fix);
+    if (covariance_gate_) {
+      publishGatedFix(fix, var_h, var_v, m.flags);
+    }
 
     //
     // Twist message
@@ -247,6 +270,36 @@ class UbloxFirmware7Plus : public UbloxFirmware {
     return raw_covariance;
   }
 
+  /**
+   * @brief Publish /fix_gated: the given fix with the receiver covariance
+   * floored by the RTK carrier solution. Starts from the raw receiver variances,
+   * whatever covariance_type did to /fix.
+   */
+  void publishGatedFix(const sensor_msgs::msg::NavSatFix & fix, double var_h, double var_v,
+                       uint8_t navpvt_flags) {
+    sensor_msgs::msg::NavSatFix gated = fix;
+    gated.position_covariance.fill(0.0);
+    gated.position_covariance[0] = var_h;
+    gated.position_covariance[4] = var_h;
+    gated.position_covariance[8] = var_v;
+    const uint8_t carr = covariance_gate_->apply(navpvt_flags, gated);
+    gated_fix_pub_->publish(gated);
+    if (carr != last_carr_soln_) {
+      RCLCPP_INFO(node_->get_logger(), "RTK carrier solution: %s -> %s",
+                  carrSolnName(last_carr_soln_), carrSolnName(carr));
+      last_carr_soln_ = carr;
+    }
+  }
+
+  static const char * carrSolnName(uint8_t carr) {
+    switch (carr) {
+      case CarrierCovarianceGate::kFixed: return "FIXED";
+      case CarrierCovarianceGate::kFloat: return "FLOAT";
+      case CarrierCovarianceGate::kNone: return "NONE";
+      default: return "UNKNOWN";
+    }
+  }
+
   //! The last received NavPVT message
   NavPVT last_nav_pvt_;
   // Whether or not to enable the given GNSS
@@ -268,6 +321,11 @@ class UbloxFirmware7Plus : public UbloxFirmware {
 
   uint8_t covariance_type_;
   std::vector<uint8_t> valid_covariance_types{0,1};
+  //! Only set when covariance_gate.enable is true
+  std::optional<CarrierCovarianceGate> covariance_gate_;
+  rclcpp::Publisher<sensor_msgs::msg::NavSatFix>::SharedPtr gated_fix_pub_;
+  //! Last carrSoln logged by the gate (255 = none logged yet)
+  uint8_t last_carr_soln_{255};
 
 };
 

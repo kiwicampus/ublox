@@ -37,8 +37,21 @@ ublox_gps_node:
     # C. the raw error is added. This dominates the function for high errors so that the return
     #    value is fairly similar to the input value for big errors
     
-    # Set on the launch file with environment variables
+    # Set on the launch file with environment variables (GPS_COVARIANCE_TYPE)
     # covariance_type: 1
+
+    # Shadow covariance gate: publishes /fix_gated, a copy of /fix whose covariance
+    # is floored by the RTK carrier solution (carrSoln from NAV-PVT), because the
+    # F9P reports ~1.4 cm hAcc even in RTK FLOAT. Each diagonal variance becomes
+    # max(receiver variance, floor^2). /fix is never modified.
+    # enable is set on the launch file from GPS_COVARIANCE_GATE (default off);
+    # the floors are only read when it is on.
+    covariance_gate:
+      sigma_floor_h:
+        fixed: 0.03             # [m] RTK FIXED
+        float: 0.5              # [m] RTK FLOAT
+        none: 2.0               # [m] no RTK
+      vertical_multiplier: 2.0  # sigma_v floor = sigma_h floor * this
 
     gnss:
       galileo: true

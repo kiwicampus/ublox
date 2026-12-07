@@ -110,6 +110,10 @@ if(BUILD_TESTING)
   # Starts the driver against a fake receiver on a local TCP socket
   ament_add_gtest(${PROJECT_NAME}_test test/test_gnss_assist.cpp TIMEOUT 180)
   target_link_libraries(${PROJECT_NAME}_test ublox_gps ${rtcm_msgs_TARGETS})
+
+  # Pure logic of covariance_type=2, no driver or ROS node needed
+  ament_add_gtest(${PROJECT_NAME}_covariance_gate_test test/test_carrier_covariance_gate.cpp)
+  target_link_libraries(${PROJECT_NAME}_covariance_gate_test ublox_gps)
 endif()
 
 ament_export_include_directories("include/${PROJECT_NAME}")
